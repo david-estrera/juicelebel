@@ -564,20 +564,30 @@ export function ListingForm({
   }
 
   function updatePhoto(key: string, value: JuiceEstimatorValue) {
+    // Only one juice mark per listing — marking this photo clears any other mark.
+    const lines = { ...DEFAULT_LINES };
     setPhotos((prev) =>
-      prev.map((p) =>
-        p.key === key
-          ? {
-              ...p,
-              fullY: value.fullY,
-              bottomY: value.bottomY,
-              currentY: value.currentY,
-              juicePercentage: value.juicePercentage,
-              manuallyTuned: value.manuallyTuned,
-              hasJuiceMark: true,
-            }
-          : p,
-      ),
+      prev.map((p) => {
+        if (p.key === key) {
+          return {
+            ...p,
+            fullY: value.fullY,
+            bottomY: value.bottomY,
+            currentY: value.currentY,
+            juicePercentage: value.juicePercentage,
+            manuallyTuned: value.manuallyTuned,
+            hasJuiceMark: true,
+          };
+        }
+        if (!p.hasJuiceMark) return p;
+        return {
+          ...p,
+          ...lines,
+          juicePercentage: computeJuicePercentage(lines),
+          manuallyTuned: false,
+          hasJuiceMark: false,
+        };
+      }),
     );
     clearError("photos");
   }
@@ -707,9 +717,13 @@ export function ListingForm({
     } else if (photos.length > MAX_PHOTOS) {
       e.photos = `Use at most ${MAX_PHOTOS} photos.`;
     } else {
-      for (let i = 0; i < photos.length; i += 1) {
-        const p = photos[i];
-        if (!p.hasJuiceMark) continue;
+      const marked = photos.filter((p) => p.hasJuiceMark);
+      if (marked.length > 1) {
+        e.photos = "Only one photo can have a juice level mark.";
+        openPhoto = marked[0]?.key ?? null;
+      } else if (marked.length === 1) {
+        const p = marked[0];
+        const i = photos.findIndex((photo) => photo.key === p.key);
         const lineError = validateJuiceLines({
           fullY: p.fullY,
           bottomY: p.bottomY,
@@ -718,16 +732,13 @@ export function ListingForm({
         if (lineError) {
           e.photos = `Photo ${i + 1}: ${lineError}`;
           openPhoto = p.key;
-          break;
-        }
-        if (
+        } else if (
           !Number.isFinite(p.juicePercentage) ||
           p.juicePercentage < 0 ||
           p.juicePercentage > 100
         ) {
           e.photos = `Photo ${i + 1}: juice left must be between 0 and 100%.`;
           openPhoto = p.key;
-          break;
         }
       }
     }
@@ -926,36 +937,13 @@ export function ListingForm({
         has_juice_mark: p.hasJuiceMark,
       });
 
-      const newRows = photos.flatMap((p, index) =>
-        p.id === null
-          ? [
-              {
-                listing_id: listingId,
-                storage_path: storagePaths.get(p.key)!,
-                ...rowFor(p, index),
-              },
-            ]
-          : [],
-      );
-      if (newRows.length > 0) {
-        const { error } = await supabase.from("listing_photos").insert(newRows);
-        if (error) throw error;
-      }
-
       if (mode === "edit") {
-        // Update kept photos (non-primary first so the primary sync trigger runs last).
-        const kept = photos
-          .map((p, index) => ({ p, index }))
-          .filter(({ p }) => p.id !== null)
-          .sort((a, b) => b.index - a.index);
-        for (const { p, index } of kept) {
-          const { error } = await supabase
-            .from("listing_photos")
-            .update(rowFor(p, index))
-            .eq("id", p.id!)
-            .eq("listing_id", listingId);
-          if (error) throw error;
-        }
+        // Clear marks first so we can move the single juice mark without a unique conflict.
+        const { error: clearMarkError } = await supabase
+          .from("listing_photos")
+          .update({ has_juice_mark: false })
+          .eq("listing_id", listingId);
+        if (clearMarkError) throw clearMarkError;
 
         // Delete photos that were removed.
         const keptIds = new Set(photos.map((p) => p.id).filter(Boolean));
@@ -976,7 +964,52 @@ export function ListingForm({
             removed.map((r) => r.storage_path),
           );
         }
+
+        // Update kept photos (unmarked first, then the marked one; primary last).
+        const kept = photos
+          .map((p, index) => ({ p, index }))
+          .filter(({ p }) => p.id !== null)
+          .sort((a, b) => {
+            if (a.p.hasJuiceMark !== b.p.hasJuiceMark) {
+              return a.p.hasJuiceMark ? 1 : -1;
+            }
+            return b.index - a.index;
+          });
+        for (const { p, index } of kept) {
+          const { error } = await supabase
+            .from("listing_photos")
+            .update(rowFor(p, index))
+            .eq("id", p.id!)
+            .eq("listing_id", listingId);
+          if (error) throw error;
+        }
       }
+
+      const newRows = photos
+        .map((p, index) => ({ p, index }))
+        .filter(({ p }) => p.id === null)
+        .sort((a, b) => Number(a.p.hasJuiceMark) - Number(b.p.hasJuiceMark))
+        .map(({ p, index }) => ({
+          listing_id: listingId,
+          storage_path: storagePaths.get(p.key)!,
+          ...rowFor(p, index),
+        }));
+      if (newRows.length > 0) {
+        const { error } = await supabase.from("listing_photos").insert(newRows);
+        if (error) throw error;
+      }
+
+      // Listing juice follows the single marked photo (any photo, not only main).
+      const markedPhoto = photos.find((p) => p.hasJuiceMark);
+      const { error: juiceError } = await supabase
+        .from("listings")
+        .update({
+          juice_percentage: markedPhoto
+            ? Math.round(markedPhoto.juicePercentage * 100) / 100
+            : null,
+        })
+        .eq("id", listingId);
+      if (juiceError) throw juiceError;
 
       router.push(`/listings/${listingId}`);
       router.refresh();
@@ -1558,7 +1591,7 @@ export function ListingForm({
       {/* Photos */}
       <Section
         title="Photos"
-        description={`Up to ${MAX_PHOTOS} photos (JPEG, PNG or WebP). Phone photos are resized automatically before upload. The first photo is the main one. Juice level is optional — mark it only on photos where buyers should see how much is left.`}
+        description={`Up to ${MAX_PHOTOS} photos (JPEG, PNG or WebP). Phone photos are resized automatically before upload. The first photo is the main one. Optional: mark juice level on exactly one photo — it does not have to be the main photo.`}
       >
         <div className="grid gap-2">
           <div className="flex flex-wrap items-center gap-3">
@@ -1619,6 +1652,9 @@ export function ListingForm({
             {photos.map((photo, index) => {
               const open = openPhotoKey === photo.key;
               const panelId = `${uid}-photo-${photo.key}`;
+              const otherHasJuice = photos.some(
+                (p) => p.key !== photo.key && p.hasJuiceMark,
+              );
               return (
                 <li
                   key={photo.key}
@@ -1640,11 +1676,18 @@ export function ListingForm({
                             Main
                           </Badge>
                         )}
+                        {photo.hasJuiceMark && (
+                          <Badge variant="secondary" className="gap-1">
+                            Juice mark
+                          </Badge>
+                        )}
                       </p>
                       <p className="text-xs text-muted-foreground">
                         {photo.hasJuiceMark
-                          ? `${photo.juicePercentage}% juice marked`
-                          : "No juice level marked"}
+                          ? `${photo.juicePercentage}% juice (only mark on this listing)`
+                          : otherHasJuice
+                            ? "Juice already marked on another photo"
+                            : "No juice level marked"}
                       </p>
                     </div>
                   </div>
@@ -1668,7 +1711,9 @@ export function ListingForm({
                         ? "Hide juice tool"
                         : photo.hasJuiceMark
                           ? "Edit juice level"
-                          : "Mark juice level"}
+                          : otherHasJuice
+                            ? "Move juice mark here"
+                            : "Mark juice level"}
                     </Button>
                     {photo.hasJuiceMark && (
                       <Button

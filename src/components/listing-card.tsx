@@ -50,10 +50,11 @@ export function ListingCard({
   className,
 }: ListingCardProps) {
   const photo = pickPrimaryPhoto(listing.listing_photos);
-  // Only show juice when the seller marked it (synced to listing, or on the primary photo).
+  const juiceMarked = listing.listing_photos?.find((p) => p.has_juice_mark);
+  // Juice is optional and may be marked on any one photo (not only the main).
   const juice =
     listing.juice_percentage ??
-    (photo?.has_juice_mark ? Number(photo.juice_percentage) : null);
+    (juiceMarked ? Number(juiceMarked.juice_percentage) : null);
   const isSale = listing.listing_type === "p1";
   const brandName = listing.brands?.name ?? "Unknown brand";
   const cityName = listing.cities?.name ?? null;
