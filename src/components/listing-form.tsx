@@ -32,6 +32,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  compressListingPhoto,
+  normalizeImageMime,
+} from "@/lib/compress-image";
 import { computeJuicePercentage, validateJuiceLines } from "@/lib/juice";
 import { photoPublicUrl } from "@/lib/listings";
 import { normalizeMessenger } from "@/lib/messenger";
@@ -61,7 +65,11 @@ import { cn } from "@/lib/utils";
 
 const BUCKET = "listing-photos";
 const MAX_PHOTOS = 6;
-const MAX_BYTES = 5 * 1024 * 1024;
+/** Reject huge phone dumps before we try to decode them. */
+const MAX_SOURCE_BYTES = 25 * 1024 * 1024;
+/** Hard ceiling after compression (matches Storage bucket limit). */
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const UPLOAD_RETRIES = 3;
 const MIME_TO_EXT: Record<string, string> = {
   "image/jpeg": "jpg",
   "image/png": "png",
@@ -195,9 +203,19 @@ function describedBy(...ids: Array<string | false | undefined>) {
 function errorMessage(error: unknown): string {
   if (error && typeof error === "object" && "message" in error) {
     const message = String((error as { message: unknown }).message);
+    if (/failed to fetch|networkerror|load failed|network request failed/i.test(message)) {
+      return "Network interrupted while saving (common on mobile data). Check your connection and try again — photos are compressed automatically now.";
+    }
     if (message) return message;
   }
+  if (error instanceof TypeError) {
+    return "Network interrupted while saving. Check your connection and try again.";
+  }
   return "Something went wrong. Please try again.";
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -364,6 +382,8 @@ export function ListingForm({
   const [errors, setErrors] = React.useState<FieldErrors>({});
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
+  const [submitStatus, setSubmitStatus] = React.useState<string | null>(null);
+  const [preparingPhotos, setPreparingPhotos] = React.useState(false);
   const [focusTick, setFocusTick] = React.useState(0);
 
   const summaryRef = React.useRef<HTMLDivElement>(null);
@@ -467,47 +487,79 @@ export function ListingForm({
     clearError("city");
   }
 
-  function handleFilesSelected(event: React.ChangeEvent<HTMLInputElement>) {
+  async function handleFilesSelected(
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) {
     const files = Array.from(event.target.files ?? []);
     event.target.value = "";
     if (files.length === 0) return;
 
+    setPreparingPhotos(true);
     const notices: string[] = [];
     const accepted: PhotoItem[] = [];
     const room = MAX_PHOTOS - photos.length;
 
-    for (const file of files) {
-      if (!(file.type in MIME_TO_EXT)) {
-        notices.push(`${file.name}: only JPEG, PNG or WebP images are allowed.`);
-        continue;
-      }
-      if (file.size > MAX_BYTES) {
-        notices.push(`${file.name}: file is larger than 5 MB.`);
-        continue;
-      }
-      if (accepted.length >= room) {
-        notices.push(`${file.name}: skipped. You can add up to ${MAX_PHOTOS} photos.`);
-        continue;
-      }
-      const lines = { ...DEFAULT_LINES };
-      accepted.push({
-        key: `new-${crypto.randomUUID()}`,
-        id: null,
-        storagePath: null,
-        file,
-        previewUrl: URL.createObjectURL(file),
-        ...lines,
-        juicePercentage: computeJuicePercentage(lines),
-        manuallyTuned: false,
-        hasJuiceMark: false,
-      });
-    }
+    try {
+      for (const file of files) {
+        if (accepted.length >= room) {
+          notices.push(
+            `${file.name}: skipped. You can add up to ${MAX_PHOTOS} photos.`,
+          );
+          continue;
+        }
 
-    setPhotoNotices(notices);
-    if (accepted.length > 0) {
-      setPhotos((prev) => [...prev, ...accepted]);
-      setOpenPhotoKey(accepted[0].key);
-      clearError("photos");
+        const mime = normalizeImageMime(file.type, file.name);
+        if (!mime) {
+          notices.push(
+            `${file.name}: use JPEG, PNG or WebP (iPhone: choose “Most Compatible” or convert HEIC).`,
+          );
+          continue;
+        }
+        if (file.size > MAX_SOURCE_BYTES) {
+          notices.push(`${file.name}: photo is too large (max 25 MB before resize).`);
+          continue;
+        }
+
+        try {
+          const compressed = await compressListingPhoto(
+            new File([file], file.name, {
+              type: mime,
+              lastModified: file.lastModified,
+            }),
+          );
+          if (compressed.size > MAX_UPLOAD_BYTES) {
+            notices.push(
+              `${file.name}: still too large after resize. Try a clearer, smaller photo.`,
+            );
+            continue;
+          }
+          const lines = { ...DEFAULT_LINES };
+          accepted.push({
+            key: `new-${crypto.randomUUID()}`,
+            id: null,
+            storagePath: null,
+            file: compressed,
+            previewUrl: URL.createObjectURL(compressed),
+            ...lines,
+            juicePercentage: computeJuicePercentage(lines),
+            manuallyTuned: false,
+            hasJuiceMark: false,
+          });
+        } catch (err) {
+          notices.push(
+            `${file.name}: ${errorMessage(err) || "could not prepare this photo."}`,
+          );
+        }
+      }
+
+      setPhotoNotices(notices);
+      if (accepted.length > 0) {
+        setPhotos((prev) => [...prev, ...accepted]);
+        setOpenPhotoKey(accepted[0].key);
+        clearError("photos");
+      }
+    } finally {
+      setPreparingPhotos(false);
     }
   }
 
@@ -697,9 +749,35 @@ export function ListingForm({
     }
   }
 
+  async function uploadWithRetry(
+    supabase: ReturnType<typeof createClient>,
+    path: string,
+    file: File,
+  ) {
+    let lastError: unknown = null;
+    for (let attempt = 1; attempt <= UPLOAD_RETRIES; attempt += 1) {
+      const { error } = await supabase.storage.from(BUCKET).upload(path, file, {
+        contentType: file.type || "image/jpeg",
+        cacheControl: "31536000",
+        upsert: false,
+      });
+      if (!error) return;
+      lastError = error;
+      const msg = error.message ?? "";
+      // Do not retry permanent client errors (e.g. mime / size policy).
+      if (/mime|too large|payload|row-level|policy|jwt|auth/i.test(msg)) {
+        throw error;
+      }
+      if (attempt < UPLOAD_RETRIES) {
+        await sleep(400 * attempt);
+      }
+    }
+    throw lastError ?? new Error("Photo upload failed.");
+  }
+
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting) return;
+    if (submitting || preparingPhotos) return;
 
     const result = validate();
     setErrors(result.errors);
@@ -713,6 +791,7 @@ export function ListingForm({
 
     setSubmitting(true);
     setSubmitError(null);
+    setSubmitStatus("Checking your session…");
 
     const supabase = createClient();
     const listingId =
@@ -721,7 +800,19 @@ export function ListingForm({
     let createdListing = false;
 
     try {
+      const {
+        data: { session },
+        error: sessionError,
+      } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!session) {
+        throw new Error("Your session expired. Sign in again, then retry.");
+      }
+      // Refresh so uploads do not fail mid-way on a nearly-expired token.
+      await supabase.auth.refreshSession();
+
       /* 1. Brand */
+      setSubmitStatus("Saving listing…");
       let brandId: string;
       if (brand.mode === "preset") {
         brandId = brand.brandId;
@@ -802,23 +893,26 @@ export function ListingForm({
         if (error) throw error;
       }
 
-      /* 3. Upload new photo files */
+      /* 3. Upload new photo files (retry on flaky mobile networks) */
       const storagePaths = new Map<string, string>();
+      const toUpload = photos.filter((p) => p.file);
+      let uploadedCount = 0;
       for (const p of photos) {
         if (!p.file) continue;
-        const ext = MIME_TO_EXT[p.file.type] ?? "jpg";
+        uploadedCount += 1;
+        setSubmitStatus(
+          `Uploading photo ${uploadedCount} of ${toUpload.length}…`,
+        );
+        const mime =
+          normalizeImageMime(p.file.type, p.file.name) ?? "image/jpeg";
+        const ext = MIME_TO_EXT[mime] ?? "jpg";
         const path = `${userId}/${listingId}/${crypto.randomUUID()}.${ext}`;
-        const { error } = await supabase.storage
-          .from(BUCKET)
-          .upload(path, p.file, {
-            contentType: p.file.type,
-            cacheControl: "31536000",
-            upsert: false,
-          });
-        if (error) throw error;
+        await uploadWithRetry(supabase, path, p.file);
         uploadedPaths.push(path);
         storagePaths.set(p.key, path);
       }
+
+      setSubmitStatus("Finishing…");
 
       /* 4. Photo rows */
       const rowFor = (p: PhotoItem, index: number) => ({
@@ -893,6 +987,7 @@ export function ListingForm({
       }
       await removeFromStorage(supabase, uploadedPaths);
       setSubmitError(errorMessage(error));
+      setSubmitStatus(null);
       setSubmitting(false);
       setFocusTick((n) => n + 1);
     }
@@ -1463,7 +1558,7 @@ export function ListingForm({
       {/* Photos */}
       <Section
         title="Photos"
-        description={`Up to ${MAX_PHOTOS} photos (JPEG, PNG or WebP, 5 MB each). The first photo is the main one. Juice level is optional — mark it only on photos where buyers should see how much is left.`}
+        description={`Up to ${MAX_PHOTOS} photos (JPEG, PNG or WebP). Phone photos are resized automatically before upload. The first photo is the main one. Juice level is optional — mark it only on photos where buyers should see how much is left.`}
       >
         <div className="grid gap-2">
           <div className="flex flex-wrap items-center gap-3">
@@ -1471,7 +1566,9 @@ export function ListingForm({
               type="button"
               id={fid("photos")}
               variant="outline"
-              disabled={photos.length >= MAX_PHOTOS || submitting}
+              disabled={
+                photos.length >= MAX_PHOTOS || submitting || preparingPhotos
+              }
               aria-invalid={!!errors.photos}
               aria-describedby={describedBy(
                 !!errors.photos && `${fid("photos")}-error`,
@@ -1479,8 +1576,12 @@ export function ListingForm({
               onClick={() => fileInputRef.current?.click()}
               className="gap-2"
             >
-              <ImageSquare className="size-5" aria-hidden />
-              Add photos
+              {preparingPhotos ? (
+                <Spinner className="size-5 animate-spin" aria-hidden />
+              ) : (
+                <ImageSquare className="size-5" aria-hidden />
+              )}
+              {preparingPhotos ? "Preparing photos…" : "Add photos"}
             </Button>
             <span className="text-sm text-muted-foreground">
               {photos.length} of {MAX_PHOTOS} added
@@ -1488,10 +1589,11 @@ export function ListingForm({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept="image/jpeg,image/jpg,image/png,image/webp,image/*"
               multiple
               hidden
               tabIndex={-1}
+              disabled={preparingPhotos || submitting}
               onChange={handleFilesSelected}
             />
           </div>
@@ -1655,16 +1757,28 @@ export function ListingForm({
             Cancel
           </Link>
         </Button>
-        <Button type="submit" size="lg" disabled={submitting} className="gap-2">
-          {submitting && (
-            <Spinner className="size-5 animate-spin" aria-hidden />
-          )}
-          {submitting
-            ? "Saving…"
-            : mode === "create"
-              ? "Publish listing"
-              : "Save changes"}
-        </Button>
+        <div className="flex flex-col items-stretch gap-1 sm:items-end">
+          <Button
+            type="submit"
+            size="lg"
+            disabled={submitting || preparingPhotos}
+            className="gap-2"
+          >
+            {submitting && (
+              <Spinner className="size-5 animate-spin" aria-hidden />
+            )}
+            {submitting
+              ? submitStatus ?? "Saving…"
+              : mode === "create"
+                ? "Publish listing"
+                : "Save changes"}
+          </Button>
+          {submitting && submitStatus ? (
+            <p className="text-xs text-muted-foreground" aria-live="polite">
+              Stay on this page until it finishes.
+            </p>
+          ) : null}
+        </div>
       </div>
     </form>
   );
