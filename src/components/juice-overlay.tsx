@@ -1,3 +1,8 @@
+"use client";
+
+import * as React from "react";
+import { DownloadSimple, Spinner } from "@phosphor-icons/react";
+
 import {
   JUICE_LINE_META,
   JuiceMeter,
@@ -5,6 +10,9 @@ import {
   formatPercent,
   type JuiceLineKey,
 } from "@/components/juice-meter";
+import { Button } from "@/components/ui/button";
+import { downloadMarkedJuiceImage } from "@/lib/juice-export";
+import { computeJuicePercentage } from "@/lib/juice";
 import { cn } from "@/lib/utils";
 
 type JuiceOverlayProps = {
@@ -12,9 +20,11 @@ type JuiceOverlayProps = {
   fullY: number;
   bottomY: number;
   currentY: number;
-  juicePercentage: number;
+  /** Ignored for display math — JL% is always recomputed from the lines. */
+  juicePercentage?: number;
   alt?: string;
   className?: string;
+  downloadName?: string;
 };
 
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
@@ -25,18 +35,42 @@ export function JuiceOverlay({
   fullY,
   bottomY,
   currentY,
-  juicePercentage,
   alt = "Bottle photo with juice level lines",
   className,
+  downloadName = "juicelebl-juice-mark.png",
 }: JuiceOverlayProps) {
-  const lines: { key: JuiceLineKey; y: number }[] = [
-    { key: "full", y: clamp01(fullY) },
-    { key: "current", y: clamp01(currentY) },
-    { key: "bottom", y: clamp01(bottomY) },
+  const [downloading, setDownloading] = React.useState(false);
+  const [downloadError, setDownloadError] = React.useState<string | null>(null);
+
+  const lines = {
+    fullY: clamp01(fullY),
+    bottomY: clamp01(bottomY),
+    currentY: clamp01(currentY),
+  };
+  const displayLines: { key: JuiceLineKey; y: number }[] = [
+    { key: "full", y: lines.fullY },
+    { key: "current", y: lines.currentY },
+    { key: "bottom", y: lines.bottomY },
   ];
-  const fillTop = clamp01(currentY);
-  const fillHeight = Math.max(0, clamp01(bottomY) - fillTop);
-  const pct = clampPercent(juicePercentage);
+  const fillTop = lines.currentY;
+  const fillHeight = Math.max(0, lines.bottomY - fillTop);
+  const pct = clampPercent(computeJuicePercentage(lines));
+
+  async function handleDownload() {
+    setDownloading(true);
+    setDownloadError(null);
+    try {
+      await downloadMarkedJuiceImage(imageUrl, lines, downloadName, pct);
+    } catch (err) {
+      const message =
+        err && typeof err === "object" && "message" in err
+          ? String((err as { message: unknown }).message)
+          : "Could not download the marked photo.";
+      setDownloadError(message);
+    } finally {
+      setDownloading(false);
+    }
+  }
 
   return (
     <figure className={cn("w-full", className)}>
@@ -51,7 +85,7 @@ export function JuiceOverlay({
           style={{ top: `${fillTop * 100}%`, height: `${fillHeight * 100}%` }}
         />
 
-        {lines.map(({ key, y }) => (
+        {displayLines.map(({ key, y }) => (
           <div
             key={key}
             aria-hidden
@@ -81,12 +115,32 @@ export function JuiceOverlay({
         </div>
       </div>
 
-      <figcaption className="mt-3 flex items-center gap-3">
-        <JuiceMeter percentage={pct} className="flex-1" />
+      <figcaption className="mt-3 flex flex-wrap items-center gap-3">
+        <JuiceMeter percentage={pct} className="min-w-[8rem] flex-1" />
         <span className="text-sm font-medium tabular-nums text-foreground">
           {formatPercent(pct)}% left
         </span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="gap-1.5"
+          disabled={downloading}
+          onClick={handleDownload}
+        >
+          {downloading ? (
+            <Spinner className="size-4 animate-spin" aria-hidden />
+          ) : (
+            <DownloadSimple className="size-4" aria-hidden />
+          )}
+          Download
+        </Button>
       </figcaption>
+      {downloadError ? (
+        <p className="mt-2 text-sm text-destructive" role="alert">
+          {downloadError}
+        </p>
+      ) : null}
     </figure>
   );
 }

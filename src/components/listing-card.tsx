@@ -11,6 +11,7 @@ import {
 import { FavoriteButton } from "@/components/favorite-button";
 import { JuiceMeter, formatPercent } from "@/components/juice-meter";
 import { Badge } from "@/components/ui/badge";
+import { computeJuicePercentage } from "@/lib/juice";
 import { photoPublicUrl } from "@/lib/listings";
 import { STATUS_LABELS, type Listing, type ListingPhoto } from "@/lib/types";
 import { cn, formatPhp, formatRelativeTime } from "@/lib/utils";
@@ -51,10 +52,14 @@ export function ListingCard({
 }: ListingCardProps) {
   const photo = pickPrimaryPhoto(listing.listing_photos);
   const juiceMarked = listing.listing_photos?.find((p) => p.has_juice_mark);
-  // Juice is optional and may be marked on any one photo (not only the main).
-  const juice =
-    listing.juice_percentage ??
-    (juiceMarked ? Number(juiceMarked.juice_percentage) : null);
+  // Juice is optional, from the marked photo's lines only (never a typed %).
+  const juice = juiceMarked
+    ? computeJuicePercentage({
+        fullY: Number(juiceMarked.full_y),
+        bottomY: Number(juiceMarked.bottom_y),
+        currentY: Number(juiceMarked.current_y),
+      })
+    : listing.juice_percentage;
   const isSale = listing.listing_type === "p1";
   const brandName = listing.brands?.name ?? "Unknown brand";
   const cityName = listing.cities?.name ?? null;

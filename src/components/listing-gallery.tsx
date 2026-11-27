@@ -51,7 +51,7 @@ export function ListingGallery({ photos, title, className }: ListingGalleryProps
           fullY={Number(active.full_y)}
           bottomY={Number(active.bottom_y)}
           currentY={Number(active.current_y)}
-          juicePercentage={Number(active.juice_percentage)}
+          downloadName={`juicelebl-${title.replace(/[^\w]+/g, "-").toLowerCase()}-juice.png`}
         />
       ) : (
         <div className="overflow-hidden rounded-xl bg-stone-900">

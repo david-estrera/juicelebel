@@ -17,6 +17,7 @@ import { ListingGallery } from "@/components/listing-gallery";
 import { MessengerButton } from "@/components/messenger-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { computeJuicePercentage } from "@/lib/juice";
 import { fetchListingById } from "@/lib/listings";
 import { resolveListingMessenger } from "@/lib/messenger";
 import { createClient } from "@/lib/supabase/server";
@@ -99,13 +100,22 @@ export default async function ListingDetailPage({
     listing.regions?.display_name,
   ].filter(Boolean) as string[];
 
+  const juiceMarked = photos.find((p) => p.has_juice_mark);
+  const juiceLeft = juiceMarked
+    ? computeJuicePercentage({
+        fullY: Number(juiceMarked.full_y),
+        bottomY: Number(juiceMarked.bottom_y),
+        currentY: Number(juiceMarked.current_y),
+      })
+    : listing.juice_percentage;
+
   const facts: Array<[string, string]> = [
     ["Concentration", listing.concentration],
     ["Size", `${Number(listing.volume_ml)} ml`],
     ["Presentation", PRESENTATION_LABELS[listing.presentation]],
   ];
-  if (listing.juice_percentage !== null) {
-    facts.push(["Juice left", `${Number(listing.juice_percentage)}%`]);
+  if (juiceLeft !== null && juiceLeft !== undefined) {
+    facts.push(["Juice left", `${juiceLeft}%`]);
   }
   if (listing.batch_code) facts.push(["Batch code", listing.batch_code]);
 

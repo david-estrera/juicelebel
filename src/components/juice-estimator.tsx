@@ -2,10 +2,11 @@
 
 import * as React from "react";
 import {
-  ArrowCounterClockwise,
   CaretDown,
   CaretUp,
+  DownloadSimple,
   Drop,
+  Spinner,
   Warning,
 } from "@phosphor-icons/react";
 
@@ -17,8 +18,7 @@ import {
   type JuiceLineKey,
 } from "@/components/juice-meter";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { downloadMarkedJuiceImage } from "@/lib/juice-export";
 import {
   computeJuicePercentage,
   validateJuiceLines,
@@ -28,7 +28,8 @@ import { cn } from "@/lib/utils";
 
 export type JuiceEstimatorValue = JuiceLines & {
   juicePercentage: number;
-  manuallyTuned: boolean;
+  /** Always false — JL% is derived from the lines only. */
+  manuallyTuned: false;
 };
 
 type JuiceEstimatorProps = {
@@ -36,11 +37,10 @@ type JuiceEstimatorProps = {
   fullY: number;
   bottomY: number;
   currentY: number;
-  juicePercentage: number;
-  manuallyTuned: boolean;
   onChange: (value: JuiceEstimatorValue) => void;
   alt?: string;
   className?: string;
+  downloadName?: string;
 };
 
 const NUDGE_STEP = 0.005;
@@ -63,20 +63,21 @@ export function JuiceEstimator({
   fullY,
   bottomY,
   currentY,
-  juicePercentage,
-  manuallyTuned,
   onChange,
   alt = "Bottle photo. Drag the lines to mark the juice level.",
   className,
+  downloadName = "juicelebl-juice-mark.png",
 }: JuiceEstimatorProps) {
   const stageRef = React.useRef<HTMLDivElement>(null);
   const [activeKey, setActiveKey] = React.useState<JuiceLineKey | null>(null);
-  const [draft, setDraft] = React.useState<string | null>(null);
+  const [downloading, setDownloading] = React.useState(false);
+  const [downloadError, setDownloadError] = React.useState<string | null>(null);
   // Distance between the pointer and the line center when a drag starts, so the line does not jump.
   const dragOffsetRef = React.useRef(0);
 
   const lines: JuiceLines = { fullY, bottomY, currentY };
   const error = validateJuiceLines(lines);
+  const pct = clampPercent(computeJuicePercentage(lines));
 
   const emitLines = React.useCallback(
     (key: JuiceLineKey, y: number) => {
@@ -88,14 +89,11 @@ export function JuiceEstimator({
       };
       onChange({
         ...nextLines,
-        // A manually typed percentage is preserved until the user resets to auto.
-        juicePercentage: manuallyTuned
-          ? juicePercentage
-          : computeJuicePercentage(nextLines),
-        manuallyTuned,
+        juicePercentage: computeJuicePercentage(nextLines),
+        manuallyTuned: false,
       });
     },
-    [bottomY, currentY, fullY, juicePercentage, manuallyTuned, onChange],
+    [bottomY, currentY, fullY, onChange],
   );
 
   function yFromPointer(clientY: number): number | null {
@@ -157,32 +155,24 @@ export function JuiceEstimator({
     emitLines(key, lines[KEY_TO_PROP[key]] + direction * NUDGE_STEP);
   }
 
-  function handleManualChange(event: React.ChangeEvent<HTMLInputElement>) {
-    const raw = event.target.value;
-    setDraft(raw);
-    if (raw.trim() === "") return;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed)) return;
-    onChange({
-      ...lines,
-      juicePercentage: Math.round(clampPercent(parsed) * 10) / 10,
-      manuallyTuned: true,
-    });
-  }
-
-  function resetToAuto() {
-    setDraft(null);
-    onChange({
-      ...lines,
-      juicePercentage: computeJuicePercentage(lines),
-      manuallyTuned: false,
-    });
+  async function handleDownload() {
+    setDownloading(true);
+    setDownloadError(null);
+    try {
+      await downloadMarkedJuiceImage(imageUrl, lines, downloadName, pct);
+    } catch (err) {
+      const message =
+        err && typeof err === "object" && "message" in err
+          ? String((err as { message: unknown }).message)
+          : "Could not download the marked photo.";
+      setDownloadError(message);
+    } finally {
+      setDownloading(false);
+    }
   }
 
   const fillTop = clamp01(currentY);
   const fillHeight = Math.max(0, clamp01(bottomY) - fillTop);
-  const autoPercentage = computeJuicePercentage(lines);
-  const pct = clampPercent(juicePercentage);
 
   return (
     <div className={cn("flex flex-col gap-5", className)}>
@@ -263,7 +253,7 @@ export function JuiceEstimator({
         </div>
         <p className="mt-2 text-xs text-muted-foreground">
           Drag a line, use arrow keys (Shift for bigger steps), or use the
-          nudge buttons below.
+          nudge buttons below. Juice % comes only from these lines.
         </p>
       </div>
 
@@ -284,9 +274,7 @@ export function JuiceEstimator({
           <div className="flex-1">
             <JuiceMeter percentage={pct} className="h-3" />
             <p className="mt-1.5 text-xs text-muted-foreground">
-              {manuallyTuned
-                ? `Manually tuned (lines suggest ${formatPercent(autoPercentage)}%)`
-                : "Auto-calculated from your lines"}
+              Calculated from Full / Current / Bottom — not editable as a number
             </p>
           </div>
         </div>
@@ -301,33 +289,26 @@ export function JuiceEstimator({
           </p>
         )}
 
-        <div className="mt-4 flex flex-wrap items-end gap-3">
-          <div className="grid gap-1.5">
-            <Label htmlFor="juice-manual-percent">Juice left (%)</Label>
-            <Input
-              id="juice-manual-percent"
-              type="number"
-              inputMode="decimal"
-              min={0}
-              max={100}
-              step={0.1}
-              className="w-32"
-              value={draft ?? String(pct)}
-              onChange={handleManualChange}
-              onBlur={() => setDraft(null)}
-            />
-          </div>
-          {manuallyTuned && (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={resetToAuto}
-              className="gap-2"
-            >
-              <ArrowCounterClockwise className="size-4" aria-hidden />
-              Reset to auto
-            </Button>
-          )}
+        <div className="mt-4">
+          <Button
+            type="button"
+            variant="outline"
+            className="gap-2"
+            disabled={downloading || Boolean(error)}
+            onClick={handleDownload}
+          >
+            {downloading ? (
+              <Spinner className="size-4 animate-spin" aria-hidden />
+            ) : (
+              <DownloadSimple className="size-4" aria-hidden />
+            )}
+            {downloading ? "Preparing…" : "Download marked photo"}
+          </Button>
+          {downloadError ? (
+            <p className="mt-2 text-sm text-destructive" role="alert">
+              {downloadError}
+            </p>
+          ) : null}
         </div>
       </div>
 

@@ -136,8 +136,10 @@ type PhotoItem = {
   fullY: number;
   bottomY: number;
   currentY: number;
+  /** Always derived from Full/Current/Bottom lines when marked. */
   juicePercentage: number;
-  manuallyTuned: boolean;
+  /** Kept for DB column; always false — JL% is never typed in. */
+  manuallyTuned: false;
   /** False until the seller marks juice on this photo. */
   hasJuiceMark: boolean;
 };
@@ -179,8 +181,12 @@ function photoFromRow(row: ListingPhoto): PhotoItem {
     fullY: Number(row.full_y),
     bottomY: Number(row.bottom_y),
     currentY: Number(row.current_y),
-    juicePercentage: Number(row.juice_percentage),
-    manuallyTuned: row.juice_manually_tuned,
+    juicePercentage: computeJuicePercentage({
+      fullY: Number(row.full_y),
+      bottomY: Number(row.bottom_y),
+      currentY: Number(row.current_y),
+    }),
+    manuallyTuned: false,
     hasJuiceMark: Boolean(row.has_juice_mark),
   };
 }
@@ -574,8 +580,12 @@ export function ListingForm({
             fullY: value.fullY,
             bottomY: value.bottomY,
             currentY: value.currentY,
-            juicePercentage: value.juicePercentage,
-            manuallyTuned: value.manuallyTuned,
+            juicePercentage: computeJuicePercentage({
+              fullY: value.fullY,
+              bottomY: value.bottomY,
+              currentY: value.currentY,
+            }),
+            manuallyTuned: false,
             hasJuiceMark: true,
           };
         }
@@ -932,8 +942,16 @@ export function ListingForm({
         full_y: round5(p.fullY),
         bottom_y: round5(p.bottomY),
         current_y: round5(p.currentY),
-        juice_percentage: Math.round(p.juicePercentage * 100) / 100,
-        juice_manually_tuned: p.manuallyTuned,
+        juice_percentage: p.hasJuiceMark
+          ? Math.round(
+              computeJuicePercentage({
+                fullY: p.fullY,
+                bottomY: p.bottomY,
+                currentY: p.currentY,
+              }) * 100,
+            ) / 100
+          : Math.round(p.juicePercentage * 100) / 100,
+        juice_manually_tuned: false,
         has_juice_mark: p.hasJuiceMark,
       });
 
@@ -999,15 +1017,20 @@ export function ListingForm({
         if (error) throw error;
       }
 
-      // Listing juice follows the single marked photo (any photo, not only main).
+      // Listing juice follows the single marked photo's lines (never a typed %).
       const markedPhoto = photos.find((p) => p.hasJuiceMark);
+      const markedJuice = markedPhoto
+        ? Math.round(
+            computeJuicePercentage({
+              fullY: markedPhoto.fullY,
+              bottomY: markedPhoto.bottomY,
+              currentY: markedPhoto.currentY,
+            }) * 100,
+          ) / 100
+        : null;
       const { error: juiceError } = await supabase
         .from("listings")
-        .update({
-          juice_percentage: markedPhoto
-            ? Math.round(markedPhoto.juicePercentage * 100) / 100
-            : null,
-        })
+        .update({ juice_percentage: markedJuice })
         .eq("id", listingId);
       if (juiceError) throw juiceError;
 
@@ -1777,8 +1800,7 @@ export function ListingForm({
                         fullY={photo.fullY}
                         bottomY={photo.bottomY}
                         currentY={photo.currentY}
-                        juicePercentage={photo.juicePercentage}
-                        manuallyTuned={photo.manuallyTuned}
+                        downloadName={`juicelebl-photo-${index + 1}-juice.png`}
                         onChange={(value) => updatePhoto(photo.key, value)}
                       />
                     </div>
