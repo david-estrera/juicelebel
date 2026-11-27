@@ -35,6 +35,17 @@ export default async function SignInPage({
         <div className="mt-6">
           <SignInButton next={params.next || "/"} />
         </div>
+        <p className="mt-4 text-center text-xs leading-relaxed text-muted-foreground">
+          By signing in you agree to our{" "}
+          <Link href="/terms" className="underline-offset-4 hover:underline">
+            Terms of Use
+          </Link>{" "}
+          and{" "}
+          <Link href="/privacy" className="underline-offset-4 hover:underline">
+            Privacy Policy
+          </Link>
+          .
+        </p>
         <p className="mt-6 text-center text-sm text-muted-foreground">
           <Link href="/" className="underline-offset-4 hover:underline">
             Back to browse

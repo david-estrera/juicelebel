@@ -8,6 +8,7 @@ import {
   UserCircle,
 } from "@phosphor-icons/react/dist/ssr";
 
+import { DeleteListingButton } from "@/components/delete-listing-button";
 import { SignOutButton } from "@/components/sign-out-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -165,6 +166,10 @@ export default async function MyListingsPage() {
                         </span>
                       </Link>
                     </Button>
+                    <DeleteListingButton
+                      listingId={listing.id}
+                      fragranceName={listing.fragrance_name}
+                    />
                   </div>
                 </div>
               </li>

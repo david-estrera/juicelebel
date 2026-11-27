@@ -130,6 +130,8 @@ type PhotoItem = {
   currentY: number;
   juicePercentage: number;
   manuallyTuned: boolean;
+  /** False until the seller marks juice on this photo. */
+  hasJuiceMark: boolean;
 };
 
 export type ListingFormProps = {
@@ -171,6 +173,7 @@ function photoFromRow(row: ListingPhoto): PhotoItem {
     currentY: Number(row.current_y),
     juicePercentage: Number(row.juice_percentage),
     manuallyTuned: row.juice_manually_tuned,
+    hasJuiceMark: Boolean(row.has_juice_mark),
   };
 }
 
@@ -496,6 +499,7 @@ export function ListingForm({
         ...lines,
         juicePercentage: computeJuicePercentage(lines),
         manuallyTuned: false,
+        hasJuiceMark: false,
       });
     }
 
@@ -518,10 +522,30 @@ export function ListingForm({
               currentY: value.currentY,
               juicePercentage: value.juicePercentage,
               manuallyTuned: value.manuallyTuned,
+              hasJuiceMark: true,
             }
           : p,
       ),
     );
+    clearError("photos");
+  }
+
+  function clearJuiceMark(key: string) {
+    const lines = { ...DEFAULT_LINES };
+    setPhotos((prev) =>
+      prev.map((p) =>
+        p.key === key
+          ? {
+              ...p,
+              ...lines,
+              juicePercentage: computeJuicePercentage(lines),
+              manuallyTuned: false,
+              hasJuiceMark: false,
+            }
+          : p,
+      ),
+    );
+    setOpenPhotoKey((current) => (current === key ? null : current));
     clearError("photos");
   }
 
@@ -633,6 +657,7 @@ export function ListingForm({
     } else {
       for (let i = 0; i < photos.length; i += 1) {
         const p = photos[i];
+        if (!p.hasJuiceMark) continue;
         const lineError = validateJuiceLines({
           fullY: p.fullY,
           bottomY: p.bottomY,
@@ -804,6 +829,7 @@ export function ListingForm({
         current_y: round5(p.currentY),
         juice_percentage: Math.round(p.juicePercentage * 100) / 100,
         juice_manually_tuned: p.manuallyTuned,
+        has_juice_mark: p.hasJuiceMark,
       });
 
       const newRows = photos.flatMap((p, index) =>
@@ -1437,7 +1463,7 @@ export function ListingForm({
       {/* Photos */}
       <Section
         title="Photos"
-        description={`Up to ${MAX_PHOTOS} photos (JPEG, PNG or WebP, 5 MB each). The first photo is the main one: mark its juice level so buyers see how much is left.`}
+        description={`Up to ${MAX_PHOTOS} photos (JPEG, PNG or WebP, 5 MB each). The first photo is the main one. Juice level is optional — mark it only on photos where buyers should see how much is left.`}
       >
         <div className="grid gap-2">
           <div className="flex flex-wrap items-center gap-3">
@@ -1514,7 +1540,9 @@ export function ListingForm({
                         )}
                       </p>
                       <p className="text-xs text-muted-foreground">
-                        {photo.juicePercentage}% juice marked
+                        {photo.hasJuiceMark
+                          ? `${photo.juicePercentage}% juice marked`
+                          : "No juice level marked"}
                       </p>
                     </div>
                   </div>
@@ -1534,8 +1562,22 @@ export function ListingForm({
                       ) : (
                         <CaretDown className="size-4" aria-hidden />
                       )}
-                      {open ? "Hide juice level" : "Mark juice level"}
+                      {open
+                        ? "Hide juice tool"
+                        : photo.hasJuiceMark
+                          ? "Edit juice level"
+                          : "Mark juice level"}
                     </Button>
+                    {photo.hasJuiceMark && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => clearJuiceMark(photo.key)}
+                      >
+                        Remove juice mark
+                      </Button>
+                    )}
                     {index > 0 && (
                       <Button
                         type="button"

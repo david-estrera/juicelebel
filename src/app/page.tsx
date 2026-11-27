@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { fetchListings, type BrowseFilters } from "@/lib/listings";
 import { loadDirectoryReferenceData } from "@/lib/reference-data";
@@ -115,12 +116,12 @@ export default async function HomePage({
                   ? `Active filters: ${activeBits.join(", ")}. Clear them to see more bottles.`
                   : "Be the first to list a bottle."}
               </p>
-              <a
+              <Link
                 href="/"
                 className="mt-4 inline-flex text-sm font-medium text-accent underline-offset-4 hover:underline"
               >
                 Reset filters
-              </a>
+              </Link>
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-3 xl:gap-4">

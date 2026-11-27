@@ -11,6 +11,7 @@ import {
   User,
 } from "@phosphor-icons/react/dist/ssr";
 
+import { DeleteListingButton } from "@/components/delete-listing-button";
 import { FavoriteButton } from "@/components/favorite-button";
 import { ListingGallery } from "@/components/listing-gallery";
 import { MessengerButton } from "@/components/messenger-button";
@@ -183,6 +184,10 @@ export default async function ListingDetailPage({
                   Edit listing
                 </Link>
               </Button>
+              <DeleteListingButton
+                listingId={listing.id}
+                fragranceName={listing.fragrance_name}
+              />
             </div>
           )}
 
@@ -267,6 +272,23 @@ export default async function ListingDetailPage({
               )}
             </div>
           )}
+
+          <p className="rounded-lg border border-border/80 bg-muted/40 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+            JuiceLebl is a classifieds board only — deals and payments are between
+            you and the seller. Review items carefully. See{" "}
+            <Link href="/terms" className="underline underline-offset-2 hover:text-foreground">
+              Terms
+            </Link>
+            ,{" "}
+            <Link href="/privacy" className="underline underline-offset-2 hover:text-foreground">
+              Privacy
+            </Link>
+            , and{" "}
+            <Link href="/community" className="underline underline-offset-2 hover:text-foreground">
+              Community Guidelines
+            </Link>
+            .
+          </p>
         </div>
       </div>
 

@@ -17,8 +17,8 @@ type ListingGalleryProps = {
 };
 
 /**
- * Photo gallery for the listing page. The primary photo is shown with the
- * juice-level overlay; other photos are plain.
+ * Photo gallery for the listing page. Juice overlay only appears on photos
+ * the seller explicitly marked.
  */
 export function ListingGallery({ photos, title, className }: ListingGalleryProps) {
   const [activeId, setActiveId] = React.useState(photos[0]?.id ?? null);
@@ -40,10 +40,11 @@ export function ListingGallery({ photos, title, className }: ListingGalleryProps
 
   const activeIndex = photos.findIndex((p) => p.id === active.id);
   const url = photoPublicUrl(active.storage_path);
+  const showJuice = Boolean(active.has_juice_mark);
 
   return (
     <div className={cn("grid gap-3", className)}>
-      {active.is_primary ? (
+      {showJuice ? (
         <JuiceOverlay
           imageUrl={url}
           alt={`${title}: bottle photo with juice level lines`}
@@ -71,7 +72,7 @@ export function ListingGallery({ photos, title, className }: ListingGalleryProps
               <li key={photo.id} className="shrink-0">
                 <button
                   type="button"
-                  aria-label={`Show photo ${index + 1} of ${photos.length}${photo.is_primary ? " (main)" : ""}`}
+                  aria-label={`Show photo ${index + 1} of ${photos.length}${photo.is_primary ? " (main)" : ""}${photo.has_juice_mark ? ", juice marked" : ""}`}
                   aria-pressed={selected}
                   onClick={() => setActiveId(photo.id)}
                   className={cn(

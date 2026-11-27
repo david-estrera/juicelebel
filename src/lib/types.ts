@@ -63,6 +63,8 @@ export type ListingPhoto = {
   current_y: number;
   juice_percentage: number;
   juice_manually_tuned: boolean;
+  /** When false, the photo is display-only and has no juice overlay. */
+  has_juice_mark: boolean;
 };
 
 export type Listing = {
